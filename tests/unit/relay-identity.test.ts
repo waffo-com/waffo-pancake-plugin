@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { derivePluginId, getOrCreateRelayIdentity, loadRelayIdentity } from "../../src/relay/identity";
+import { derivePluginId, getOrCreateRelayIdentity, loadRelayIdentity, replacedUrlNotice } from "../../src/relay/identity";
 
 describe("relay identity", () => {
   let dir: string;
@@ -25,8 +25,7 @@ describe("relay identity", () => {
     const first = getOrCreateRelayIdentity(file);
     const second = getOrCreateRelayIdentity(file);
 
-    expect(first.created).toBe(true);
-    expect(second).toEqual({ ...first, created: false });
+    expect(second).toEqual(first);
     expect(first.pluginId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
@@ -40,5 +39,14 @@ describe("relay identity", () => {
     writeFileSync(damaged, "abc");
     expect(() => getOrCreateRelayIdentity(damaged)).toThrow(/damaged/);
     expect(readFileSync(damaged, "utf8")).toBe("abc");
+  });
+
+  it("names both URLs for an upgraded install and stays quiet for a new one", () => {
+    const url = "https://relay.waffo.ai/webhook/new";
+    expect(replacedUrlNotice("old", url)).toBe(
+      "If Pancake Dashboard still has https://relay.waffo.ai/webhook/old, replace it with https://relay.waffo.ai/webhook/new",
+    );
+    expect(replacedUrlNotice(undefined, url)).toBeNull();
+    expect(replacedUrlNotice(null, url)).toBeNull();
   });
 });

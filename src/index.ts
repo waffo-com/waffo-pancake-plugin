@@ -8,7 +8,7 @@ import { createRetryEventTool } from "./tools/retry-event";
 import { createJsonStore } from "./store/json-store";
 import { createTunnelManager } from "./tunnel/cloudflare";
 import { createRelayClient } from "./relay/client";
-import { getOrCreateRelayIdentity } from "./relay/identity";
+import { getOrCreateRelayIdentity, replacedUrlNotice } from "./relay/identity";
 import { pluginConfigSchema } from "./config";
 import { logger } from "./utils/logger";
 
@@ -105,15 +105,23 @@ async function startNetworking(
   // 1. Get or create the permanent relay identity
   const identity = getOrCreateRelayIdentity(RELAY_SECRET_FILE);
   const relay = createRelayClient(identity);
-  if (identity.created && (await store.loadState()).pluginId) {
-    logger.warn(`Webhook URL changed in this version — replace it in Pancake Dashboard: ${relay.getWebhookUrl()}`);
-  }
+  let replacedUrl = replacedUrlNotice((await store.loadState()).pluginId, relay.getWebhookUrl());
+
+  // The new URL works only once registered, so the reminder must not come earlier.
+  const register = async (tunnelUrl: string): Promise<boolean> => {
+    const registered = await relay.register(`${tunnelUrl}/pancake/webhook`);
+    if (registered && replacedUrl) {
+      logger.warn(replacedUrl);
+      replacedUrl = null;
+    }
+    return registered;
+  };
 
   // 2. Start tunnel (auto-reconnect + re-register on URL change)
   const tunnelManager = createTunnelManager(config.tunnel, {
     onUrlChange: async (newUrl) => {
       logger.info(`Tunnel URL changed — re-registering with relay: ${newUrl}`);
-      await relay.register(`${newUrl}/pancake/webhook`);
+      await register(newUrl);
     },
   });
   const tunnelUrl = await tunnelManager.start();
@@ -126,7 +134,7 @@ async function startNetworking(
   }
 
   // 3. Register tunnel URL with relay
-  const registered = await relay.register(`${tunnelUrl}/pancake/webhook`);
+  const registered = await register(tunnelUrl);
 
   // 4. Output the permanent webhook URL
   const webhookUrl = relay.getWebhookUrl();

@@ -107,7 +107,7 @@ export interface EventRecord {
 
 export interface PancakeState {
   processedIds: string[];
-  /** Written by versions before 0.5.0; only marks an upgraded install. */
+  /** Written by versions before 0.5.0; only used to name the URL to replace. */
   pluginId?: string | null;
   events: EventRecord[];
   stats: {

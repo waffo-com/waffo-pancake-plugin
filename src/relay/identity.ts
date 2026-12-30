@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+export const RELAY_BASE_URL = "https://relay.waffo.ai";
+
 const SECRET_RE = /^[a-f0-9]{64}$/;
 
 export interface RelayIdentity {
@@ -44,13 +46,22 @@ export function loadRelayIdentity(filePath: string): RelayIdentity | null {
  * Kept apart from the event state file, which is rewritten on every event and
  * reset when unreadable: losing the secret would change the webhook URL.
  */
-export function getOrCreateRelayIdentity(filePath: string): RelayIdentity & { created: boolean } {
+export function getOrCreateRelayIdentity(filePath: string): RelayIdentity {
   const existing = loadRelayIdentity(filePath);
-  if (existing) return { ...existing, created: false };
+  if (existing) return existing;
 
   const pluginSecret = randomBytes(32).toString("hex");
   mkdirSync(dirname(filePath), { recursive: true });
   // "wx" fails instead of overwriting if another process created it meanwhile.
   writeFileSync(filePath, `${pluginSecret}\n`, { flag: "wx", mode: 0o600 });
-  return { pluginId: derivePluginId(pluginSecret), pluginSecret, created: true };
+  return { pluginId: derivePluginId(pluginSecret), pluginSecret };
+}
+
+/**
+ * Reminder for installs upgraded from before 0.5.0, whose state file still holds the old plugin ID.
+ * Based on that ID instead of on creating the secret, so a failed first attempt does not lose it.
+ */
+export function replacedUrlNotice(legacyPluginId: unknown, webhookUrl: string): string | null {
+  if (typeof legacyPluginId !== "string" || !legacyPluginId) return null;
+  return `If Pancake Dashboard still has ${RELAY_BASE_URL}/webhook/${legacyPluginId}, replace it with ${webhookUrl}`;
 }

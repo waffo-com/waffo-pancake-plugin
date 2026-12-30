@@ -5,15 +5,20 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
 import { execSync } from "node:child_process";
-import { getOrCreateRelayIdentity, loadRelayIdentity } from "../dist/relay/identity.js";
+import {
+  RELAY_BASE_URL,
+  getOrCreateRelayIdentity,
+  loadRelayIdentity,
+  replacedUrlNotice,
+} from "../dist/relay/identity.js";
+import { ensureCloudflaredBinary } from "../dist/setup/cloudflared.js";
+import { applyPluginConfig, usesRelay } from "../dist/setup/openclaw-config.js";
 
 const OPENCLAW_DIR = join(homedir(), ".openclaw");
 const CONFIG_FILE = join(OPENCLAW_DIR, "openclaw.json");
 const STATE_FILE = join(OPENCLAW_DIR, "pancake-state.json");
 const RELAY_SECRET_FILE = join(OPENCLAW_DIR, "pancake-relay-secret");
 const EXTENSIONS_DIR = join(OPENCLAW_DIR, "extensions", "pancake");
-const RELAY_BASE = "https://relay.waffo.ai";
-const VERSION = "0.4.3";
 
 // --url flag: quick webhook URL lookup
 if (process.argv.includes("--url")) {
@@ -49,11 +54,21 @@ async function main() {
       `cd "${EXTENSIONS_DIR}" && npm pack @waffo/pancake-plugin 2>/dev/null && tar xzf *.tgz --strip-components=1 && rm *.tgz && npm install --omit=dev 2>/dev/null`,
       { stdio: "pipe" },
     );
-    console.log("✅ Plugin installed.\n");
   } catch {
     console.log("❌ Install failed. Check your network and try again.");
     process.exit(1);
   }
+
+  const relayUsed = usesRelay(JSON.parse(readFileSync(CONFIG_FILE, "utf8")));
+  if (relayUsed) {
+    try {
+      ensureCloudflaredBinary(EXTENSIONS_DIR);
+    } catch (err) {
+      console.log(`❌ Install failed: ${err.message}.`);
+      process.exit(1);
+    }
+  }
+  console.log("✅ Plugin installed.\n");
 
   // Step 3: Scan available agents
   const agents = scanAgents();
@@ -113,44 +128,28 @@ async function main() {
 
   // Step 5: Update openclaw.json
   const config = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
-
-  if (!config.plugins) config.plugins = {};
-  if (!config.plugins.allow) config.plugins.allow = [];
-  if (!config.plugins.allow.includes("pancake")) {
-    config.plugins.allow.push("pancake");
-  }
-
-  if (!config.plugins.entries) config.plugins.entries = {};
-  config.plugins.entries.pancake = {
-    enabled: true,
-    config: {
-      agentId: selectedAgent.id,
-      notifyTarget,
-    },
-  };
-
-  if (!config.plugins.installs) config.plugins.installs = {};
-  config.plugins.installs.pancake = {
-    source: "npm",
-    spec: "@waffo/pancake-plugin",
-    installPath: EXTENSIONS_DIR,
-    version: VERSION,
-  };
-
-  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+  const updated = applyPluginConfig(config, { agentId: selectedAgent.id, notifyTarget });
+  writeFileSync(CONFIG_FILE, JSON.stringify(updated, null, 2));
   console.log("✅ Config saved.\n");
+
+  if (!relayUsed) {
+    console.log("🎉 All set. Restart OpenClaw to apply.\n");
+    console.log("Your tunnel settings were kept, so the plugin does not use the Waffo relay.");
+    console.log("Keep your own public URL (ending in /pancake/webhook) in the Pancake Dashboard.\n");
+    rl.close();
+    return;
+  }
 
   // Step 6: Create the relay identity and show Webhook URL
   const identity = getOrCreateRelayIdentity(RELAY_SECRET_FILE);
-  const webhookUrl = `${RELAY_BASE}/webhook/${identity.pluginId}`;
+  const webhookUrl = `${RELAY_BASE_URL}/webhook/${identity.pluginId}`;
 
   console.log("=".repeat(60));
   console.log("🎉 All set.\n");
   console.log("📋 Your permanent Webhook URL — paste into the Pancake Dashboard:\n");
   console.log(`   ${webhookUrl}\n`);
-  if (identity.created && hasLegacyPluginId()) {
-    console.log("⚠️  This URL replaces your previous one. Update it in the Dashboard.\n");
-  }
+  const notice = replacedUrlNotice(loadLegacyPluginId(), webhookUrl);
+  if (notice) console.log(`⚠️  ${notice}\n`);
   console.log("Next steps:");
   console.log("  1. Restart OpenClaw");
   console.log("  2. Open Pancake Dashboard → Settings → Webhooks");
@@ -163,18 +162,18 @@ async function main() {
 }
 
 /** Versions before 0.5.0 kept a plugin ID in the state file */
-function hasLegacyPluginId() {
+function loadLegacyPluginId() {
   try {
-    return Boolean(JSON.parse(readFileSync(STATE_FILE, "utf8")).pluginId);
+    return JSON.parse(readFileSync(STATE_FILE, "utf8")).pluginId;
   } catch {
-    return false;
+    return null;
   }
 }
 
 /** Quick lookup for --url flag */
 function getWebhookUrl() {
   const identity = loadRelayIdentity(RELAY_SECRET_FILE);
-  return identity && `${RELAY_BASE}/webhook/${identity.pluginId}`;
+  return identity && `${RELAY_BASE_URL}/webhook/${identity.pluginId}`;
 }
 
 /**

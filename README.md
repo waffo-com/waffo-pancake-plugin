@@ -26,8 +26,11 @@ npx -p @waffo/pancake-plugin openclaw-setup
 mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
   && npm pack @waffo/pancake-plugin \
   && tar xzf *.tgz --strip-components=1 && rm *.tgz \
-  && npm install --omit=dev
+  && npm install --omit=dev \
+  && node node_modules/cloudflared/lib/cloudflared.js bin install latest
 ```
+
+最后一步下载 cloudflared。npm 12 起默认不运行依赖的安装脚本，需要手动执行。
 
 **编辑 `~/.openclaw/openclaw.json`：**
 ```json
@@ -41,14 +44,6 @@ mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
           "mode": "test",
           "agentId": "feishu-ou_xxxxxxxxxxxxxxxx"
         }
-      }
-    },
-    "installs": {
-      "pancake": {
-        "source": "local",
-        "spec": "@waffo/pancake-plugin",
-        "installPath": "~/.openclaw/extensions/pancake",
-        "version": "0.3.0"
       }
     }
   }
@@ -92,7 +87,7 @@ mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
 
 URL 由本机的 `~/.openclaw/pancake-relay-secret`（Hermes 为 `~/.hermes/pancake-relay-secret`）决定。换机器时请一并迁移，不要分享给他人；删除后会得到新的 URL。
 
-> **从 0.5.0 之前的版本升级**：重新运行 `openclaw-setup` 或 `hermes-setup`，会得到新的 Webhook URL，请到 Dashboard 替换旧的。
+> **从 0.5.0 之前的版本升级**：重新运行 `openclaw-setup` 或 `hermes-setup`，会得到新的 Webhook URL，请到 Dashboard 把旧的 `relay.waffo.ai` 地址换成新的。已有的隧道等配置会保留。关闭了内置隧道或使用 `named` 隧道的安装不经过中继，继续用自己的公网地址即可。
 
 ## 通知效果
 
@@ -166,7 +161,7 @@ platforms:
   webhook:
     enabled: true
     extra:
-      host: "0.0.0.0"
+      host: "127.0.0.1"
       port: 8644
       secret: "INSECURE_NO_AUTH"
 ```

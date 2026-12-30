@@ -5,18 +5,24 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
 import { execSync, spawn } from "node:child_process";
-import { getOrCreateRelayIdentity, loadRelayIdentity } from "../dist/relay/identity.js";
+import {
+  RELAY_BASE_URL,
+  getOrCreateRelayIdentity,
+  loadRelayIdentity,
+  replacedUrlNotice,
+} from "../dist/relay/identity.js";
+import { ensureCloudflaredBinary, isCloudflaredUsable } from "../dist/setup/cloudflared.js";
+import { bindWebhookToLoopback, findHermesBin, supportsPlatformDelivery } from "../dist/setup/hermes.js";
 
 const HERMES_DIR = join(homedir(), ".hermes");
 const CONFIG_FILE = join(HERMES_DIR, "config.yaml");
-const HERMES_BIN = join(HERMES_DIR, "hermes-agent", "venv", "bin", "hermes");
+const HERMES_BIN = findHermesBin(HERMES_DIR);
 const HERMES_SRC = join(HERMES_DIR, "hermes-agent");
 const STATE_FILE = join(HERMES_DIR, "pancake-hermes-state.json");
 const RELAY_SECRET_FILE = join(HERMES_DIR, "pancake-relay-secret");
 const TUNNEL_LOG = join(HERMES_DIR, "pancake-tunnel.log");
-const RELAY_BASE = "https://relay.waffo.ai";
 
-/** Find cloudflared binary (tries common install paths + cached npm binary) */
+/** Find a working cloudflared binary (tries common install paths + cached npm binary) */
 function findCloudflaredBin() {
   const candidates = [
     "/opt/homebrew/bin/cloudflared",
@@ -24,7 +30,7 @@ function findCloudflaredBin() {
     join(homedir(), ".openclaw/extensions/pancake/node_modules/cloudflared/bin/cloudflared"),
     join(homedir(), ".hermes/pancake-cloudflared/node_modules/cloudflared/bin/cloudflared"),
   ];
-  return candidates.find((p) => existsSync(p)) ?? null;
+  return candidates.find(isCloudflaredUsable) ?? null;
 }
 
 const SUPPORTED_PLATFORMS = [
@@ -60,7 +66,9 @@ if (registerFlag !== -1) {
     console.log("❌ Relay registration failed.");
     process.exit(1);
   }
-  console.log(`✅ Relay registered. Webhook URL: ${RELAY_BASE}/webhook/${identity.pluginId}`);
+  const webhookUrl = `${RELAY_BASE_URL}/webhook/${identity.pluginId}`;
+  console.log(`✅ Relay registered. Webhook URL: ${webhookUrl}`);
+  printReplacedUrlNotice(webhookUrl);
   process.exit(0);
 }
 
@@ -92,19 +100,15 @@ async function main() {
   console.log("\n🥞 Pancake × Hermes · Setup\n");
 
   // 1. Check Hermes installed
-  if (!existsSync(HERMES_BIN)) {
-    console.log("❌ Hermes installation not found at ~/.hermes/hermes-agent/");
+  if (!HERMES_BIN) {
+    console.log("❌ Hermes not found in ~/.hermes/hermes-agent/, ~/.local/bin or PATH");
     console.log("   Install Hermes first: https://github.com/NousResearch/hermes-agent");
     process.exit(1);
   }
 
   // 2. Check Hermes version supports feishu delivery (commit 6d5f607e, 2026-04-10)
   try {
-    const hasFeishu = execSync(
-      `cd "${HERMES_SRC}" && grep -q "\\"feishu\\"" gateway/platforms/webhook.py && echo yes || echo no`,
-      { encoding: "utf8" },
-    ).trim();
-    if (hasFeishu !== "yes") {
+    if (supportsPlatformDelivery(HERMES_SRC) === false) {
       console.log("⚠️  Your Hermes build predates multi-platform webhook delivery.");
       const upgrade = await ask("Upgrade Hermes to the latest version? [Y/n]: ");
       if (upgrade.toLowerCase() !== "n") {
@@ -213,7 +217,7 @@ async function main() {
     process.exit(1);
   }
 
-  const webhookUrl = `${RELAY_BASE}/webhook/${identity.pluginId}`;
+  const webhookUrl = `${RELAY_BASE_URL}/webhook/${identity.pluginId}`;
   console.log("✅ Relay registered.\n");
 
   // 10. Restart Hermes gateway
@@ -238,9 +242,7 @@ async function main() {
   console.log("🎉 All set.\n");
   console.log("📋 Your permanent Webhook URL — paste into the Pancake Dashboard:\n");
   console.log(`   ${webhookUrl}\n`);
-  if (identity.created && state.pluginId) {
-    console.log("⚠️  This URL replaces your previous one. Update it in the Dashboard.\n");
-  }
+  printReplacedUrlNotice(webhookUrl);
   if (!gatewayRestarted) {
     console.log("⚠️  Automatic gateway restart failed. Run this to apply the config:\n");
     console.log("   hermes gateway stop && hermes gateway start\n");
@@ -290,8 +292,7 @@ async function startTunnel() {
         `mkdir -p ${HERMES_DIR}/pancake-cloudflared && cd ${HERMES_DIR}/pancake-cloudflared && npm init -y > /dev/null && npm install cloudflared --silent`,
         { stdio: "pipe", timeout: 120000 },
       );
-      cfBin = findCloudflaredBin();
-      if (!cfBin) throw new Error("install failed");
+      cfBin = ensureCloudflaredBinary(join(HERMES_DIR, "pancake-cloudflared"));
       console.log("✅ cloudflared installed.\n");
     } catch (err) {
       console.log(`❌ cloudflared install failed: ${err.message}`);
@@ -338,7 +339,7 @@ async function startTunnel() {
 /** Register tunnel URL with Waffo Relay */
 async function registerWithRelay({ pluginId, pluginSecret }, targetUrl) {
   try {
-    const response = await fetch(`${RELAY_BASE}/register`, {
+    const response = await fetch(`${RELAY_BASE_URL}/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ pluginId, pluginSecret, targetUrl }),
@@ -359,6 +360,14 @@ function ensureWebhookPlatform() {
 
   // Check if webhook platform already enabled
   if (content.includes("webhook:") && /webhook:\s*\n\s*enabled:\s*true/.test(content)) {
+    const bound = bindWebhookToLoopback(content);
+    if (bound.yaml !== content) {
+      writeFileSync(CONFIG_FILE, bound.yaml);
+      console.log("📝 Webhook host changed from 0.0.0.0 to 127.0.0.1, which recent Hermes versions require.");
+    } else if (!bound.loopback) {
+      console.log("⚠️  Recent Hermes versions skip the pancake route unless the webhook host is 127.0.0.1.");
+      console.log(`   If notifications don't arrive, set platforms.webhook.extra.host in ${CONFIG_FILE}.`);
+    }
     console.log("✅ Webhook platform already enabled.\n");
     return;
   }
@@ -370,12 +379,17 @@ platforms:
   webhook:
     enabled: true
     extra:
-      host: "0.0.0.0"
+      host: "127.0.0.1"
       port: 8644
       secret: "INSECURE_NO_AUTH"
 `;
   appendFileSync(CONFIG_FILE, webhookConfig);
   console.log("✅ Webhook platform enabled.\n");
+}
+
+function printReplacedUrlNotice(webhookUrl) {
+  const notice = replacedUrlNotice(loadState().pluginId, webhookUrl);
+  if (notice) console.log(`⚠️  ${notice}\n`);
 }
 
 function loadState() {
@@ -394,7 +408,7 @@ function saveState(state) {
 
 function getWebhookUrl() {
   const identity = loadRelayIdentity(RELAY_SECRET_FILE);
-  return identity && `${RELAY_BASE}/webhook/${identity.pluginId}`;
+  return identity && `${RELAY_BASE_URL}/webhook/${identity.pluginId}`;
 }
 
 /**

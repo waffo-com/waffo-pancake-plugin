@@ -1,7 +1,5 @@
 import { logger } from "../utils/logger";
-import type { RelayIdentity } from "./identity";
-
-const RELAY_BASE_URL = "https://relay.waffo.ai";
+import { RELAY_BASE_URL, type RelayIdentity } from "./identity";
 
 export interface RelayClient {
   register: (targetUrl: string) => Promise<boolean>;
