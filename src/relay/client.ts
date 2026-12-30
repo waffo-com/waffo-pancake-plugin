@@ -1,4 +1,5 @@
 import { logger } from "../utils/logger";
+import type { RelayIdentity } from "./identity";
 
 const RELAY_BASE_URL = "https://relay.waffo.ai";
 
@@ -15,7 +16,7 @@ export interface RelayClient {
  * The relay provides a permanent URL: relay.waffo.ai/webhook/{pluginId}
  * that forwards to whatever tunnel URL is currently active.
  */
-export function createRelayClient(pluginId: string): RelayClient {
+export function createRelayClient({ pluginId, pluginSecret }: RelayIdentity): RelayClient {
   const webhookUrl = `${RELAY_BASE_URL}/webhook/${pluginId}`;
 
   return {
@@ -26,7 +27,7 @@ export function createRelayClient(pluginId: string): RelayClient {
         const response = await fetch(`${RELAY_BASE_URL}/register`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pluginId, targetUrl }),
+          body: JSON.stringify({ pluginId, pluginSecret, targetUrl }),
         });
 
         if (!response.ok) {

@@ -3,13 +3,14 @@
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { execSync } from "node:child_process";
+import { getOrCreateRelayIdentity, loadRelayIdentity } from "../dist/relay/identity.js";
 
 const OPENCLAW_DIR = join(homedir(), ".openclaw");
 const CONFIG_FILE = join(OPENCLAW_DIR, "openclaw.json");
 const STATE_FILE = join(OPENCLAW_DIR, "pancake-state.json");
+const RELAY_SECRET_FILE = join(OPENCLAW_DIR, "pancake-relay-secret");
 const EXTENSIONS_DIR = join(OPENCLAW_DIR, "extensions", "pancake");
 const RELAY_BASE = "https://relay.waffo.ai";
 const VERSION = "0.4.3";
@@ -139,13 +140,17 @@ async function main() {
   writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
   console.log("✅ Config saved.\n");
 
-  // Step 6: Generate pluginId and show Webhook URL
-  const webhookUrl = ensureWebhookUrl();
+  // Step 6: Create the relay identity and show Webhook URL
+  const identity = getOrCreateRelayIdentity(RELAY_SECRET_FILE);
+  const webhookUrl = `${RELAY_BASE}/webhook/${identity.pluginId}`;
 
   console.log("=".repeat(60));
   console.log("🎉 All set.\n");
   console.log("📋 Your permanent Webhook URL — paste into the Pancake Dashboard:\n");
   console.log(`   ${webhookUrl}\n`);
+  if (identity.created && hasLegacyPluginId()) {
+    console.log("⚠️  This URL replaces your previous one. Update it in the Dashboard.\n");
+  }
   console.log("Next steps:");
   console.log("  1. Restart OpenClaw");
   console.log("  2. Open Pancake Dashboard → Settings → Webhooks");
@@ -157,42 +162,19 @@ async function main() {
   rl.close();
 }
 
-/** Get or create pluginId, return the permanent webhook URL */
-function ensureWebhookUrl() {
-  let state = {
-    processedIds: [],
-    pluginId: null,
-    events: [],
-    stats: { totalReceived: 0, totalTriggered: 0, totalFailed: 0, lastEventAt: null },
-  };
-
-  if (existsSync(STATE_FILE)) {
-    try {
-      state = JSON.parse(readFileSync(STATE_FILE, "utf8"));
-    } catch {
-      // corrupt file, reset
-    }
+/** Versions before 0.5.0 kept a plugin ID in the state file */
+function hasLegacyPluginId() {
+  try {
+    return Boolean(JSON.parse(readFileSync(STATE_FILE, "utf8")).pluginId);
+  } catch {
+    return false;
   }
-
-  if (!state.pluginId) {
-    state.pluginId = randomUUID();
-    mkdirSync(OPENCLAW_DIR, { recursive: true });
-    writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
-  }
-
-  return `${RELAY_BASE}/webhook/${state.pluginId}`;
 }
 
 /** Quick lookup for --url flag */
 function getWebhookUrl() {
-  if (!existsSync(STATE_FILE)) return null;
-  try {
-    const state = JSON.parse(readFileSync(STATE_FILE, "utf8"));
-    if (!state.pluginId) return null;
-    return `${RELAY_BASE}/webhook/${state.pluginId}`;
-  } catch {
-    return null;
-  }
+  const identity = loadRelayIdentity(RELAY_SECRET_FILE);
+  return identity && `${RELAY_BASE}/webhook/${identity.pluginId}`;
 }
 
 /**

@@ -3,15 +3,16 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { execSync, spawn } from "node:child_process";
+import { getOrCreateRelayIdentity, loadRelayIdentity } from "../dist/relay/identity.js";
 
 const HERMES_DIR = join(homedir(), ".hermes");
 const CONFIG_FILE = join(HERMES_DIR, "config.yaml");
 const HERMES_BIN = join(HERMES_DIR, "hermes-agent", "venv", "bin", "hermes");
 const HERMES_SRC = join(HERMES_DIR, "hermes-agent");
 const STATE_FILE = join(HERMES_DIR, "pancake-hermes-state.json");
+const RELAY_SECRET_FILE = join(HERMES_DIR, "pancake-relay-secret");
 const TUNNEL_LOG = join(HERMES_DIR, "pancake-tunnel.log");
 const RELAY_BASE = "https://relay.waffo.ai";
 
@@ -43,6 +44,23 @@ if (process.argv.includes("--url")) {
     console.log("No Pancake × Hermes configuration found. Run hermes-setup to finish setup.");
     process.exit(1);
   }
+  process.exit(0);
+}
+
+// --register flag: point the permanent webhook URL at a tunnel started by hand
+const registerFlag = process.argv.indexOf("--register");
+if (registerFlag !== -1) {
+  const tunnelUrl = process.argv[registerFlag + 1]?.replace(/\/+$/, "");
+  if (!tunnelUrl) {
+    console.log("Usage: hermes-setup --register https://<name>.trycloudflare.com");
+    process.exit(1);
+  }
+  const identity = getOrCreateRelayIdentity(RELAY_SECRET_FILE);
+  if (!(await registerWithRelay(identity, `${tunnelUrl}/webhooks/pancake`))) {
+    console.log("❌ Relay registration failed.");
+    process.exit(1);
+  }
+  console.log(`✅ Relay registered. Webhook URL: ${RELAY_BASE}/webhook/${identity.pluginId}`);
   process.exit(0);
 }
 
@@ -171,9 +189,9 @@ async function main() {
     process.exit(1);
   }
 
-  // 7. Generate pluginId and save state
+  // 7. Create the relay identity and save state
+  const identity = getOrCreateRelayIdentity(RELAY_SECRET_FILE);
   const state = loadState();
-  if (!state.pluginId) state.pluginId = randomUUID();
   state.platform = platform;
   state.chatId = chatId;
   saveState(state);
@@ -189,13 +207,13 @@ async function main() {
 
   // 9. Register with Waffo Relay
   console.log("🔗 Registering with Waffo Relay…");
-  const registered = await registerWithRelay(state.pluginId, `${tunnelUrl}/webhooks/pancake`);
+  const registered = await registerWithRelay(identity, `${tunnelUrl}/webhooks/pancake`);
   if (!registered) {
     console.log("❌ Relay registration failed.");
     process.exit(1);
   }
 
-  const webhookUrl = `${RELAY_BASE}/webhook/${state.pluginId}`;
+  const webhookUrl = `${RELAY_BASE}/webhook/${identity.pluginId}`;
   console.log("✅ Relay registered.\n");
 
   // 10. Restart Hermes gateway
@@ -220,6 +238,9 @@ async function main() {
   console.log("🎉 All set.\n");
   console.log("📋 Your permanent Webhook URL — paste into the Pancake Dashboard:\n");
   console.log(`   ${webhookUrl}\n`);
+  if (identity.created && state.pluginId) {
+    console.log("⚠️  This URL replaces your previous one. Update it in the Dashboard.\n");
+  }
   if (!gatewayRestarted) {
     console.log("⚠️  Automatic gateway restart failed. Run this to apply the config:\n");
     console.log("   hermes gateway stop && hermes gateway start\n");
@@ -315,12 +336,12 @@ async function startTunnel() {
 }
 
 /** Register tunnel URL with Waffo Relay */
-async function registerWithRelay(pluginId, targetUrl) {
+async function registerWithRelay({ pluginId, pluginSecret }, targetUrl) {
   try {
     const response = await fetch(`${RELAY_BASE}/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pluginId, targetUrl }),
+      body: JSON.stringify({ pluginId, pluginSecret, targetUrl }),
     });
     return response.ok;
   } catch {
@@ -372,9 +393,8 @@ function saveState(state) {
 }
 
 function getWebhookUrl() {
-  const state = loadState();
-  if (!state.pluginId) return null;
-  return `${RELAY_BASE}/webhook/${state.pluginId}`;
+  const identity = loadRelayIdentity(RELAY_SECRET_FILE);
+  return identity && `${RELAY_BASE}/webhook/${identity.pluginId}`;
 }
 
 /**

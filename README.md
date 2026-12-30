@@ -90,6 +90,10 @@ mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
 
 配置一次，永不过期。插件重启后 URL 不会变。
 
+URL 由本机的 `~/.openclaw/pancake-relay-secret`（Hermes 为 `~/.hermes/pancake-relay-secret`）决定。换机器时请一并迁移，不要分享给他人；删除后会得到新的 URL。
+
+> **从 0.5.0 之前的版本升级**：重新运行 `openclaw-setup` 或 `hermes-setup`，会得到新的 Webhook URL，请到 Dashboard 替换旧的。
+
 ## 通知效果
 
 收到支付事件后，IM 渠道自动收到通知：
@@ -195,10 +199,8 @@ hermes gateway restart
 
 ```bash
 cloudflared tunnel --url http://localhost:8644
-# 拿到 tunnel URL 后注册到 Relay
-curl -X POST https://relay.waffo.ai/register \
-  -H "Content-Type: application/json" \
-  -d '{"pluginId":"<UUID>","targetUrl":"https://xxx.trycloudflare.com/webhooks/pancake"}'
+# 拿到 tunnel URL 后注册到 Relay，命令会输出永久 Webhook URL
+npx -p @waffo/pancake-plugin hermes-setup --register https://xxx.trycloudflare.com
 ```
 
 </details>

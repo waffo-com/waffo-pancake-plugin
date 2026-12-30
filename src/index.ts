@@ -8,10 +8,12 @@ import { createRetryEventTool } from "./tools/retry-event";
 import { createJsonStore } from "./store/json-store";
 import { createTunnelManager } from "./tunnel/cloudflare";
 import { createRelayClient } from "./relay/client";
+import { getOrCreateRelayIdentity } from "./relay/identity";
 import { pluginConfigSchema } from "./config";
 import { logger } from "./utils/logger";
 
 const STATE_FILE = join(homedir(), ".openclaw", "pancake-state.json");
+const RELAY_SECRET_FILE = join(homedir(), ".openclaw", "pancake-relay-secret");
 const LOCK_FILE = join(homedir(), ".openclaw", "pancake-tunnel.lock");
 
 /**
@@ -100,9 +102,12 @@ async function startNetworking(
   store: ReturnType<typeof createJsonStore>,
   config: ReturnType<typeof pluginConfigSchema.parse>,
 ) {
-  // 1. Get or create permanent plugin ID
-  const pluginId = await store.getOrCreatePluginId();
-  const relay = createRelayClient(pluginId);
+  // 1. Get or create the permanent relay identity
+  const identity = getOrCreateRelayIdentity(RELAY_SECRET_FILE);
+  const relay = createRelayClient(identity);
+  if (identity.created && (await store.loadState()).pluginId) {
+    logger.warn(`Webhook URL changed in this version — replace it in Pancake Dashboard: ${relay.getWebhookUrl()}`);
+  }
 
   // 2. Start tunnel (auto-reconnect + re-register on URL change)
   const tunnelManager = createTunnelManager(config.tunnel, {
@@ -116,8 +121,7 @@ async function startNetworking(
   if (!tunnelUrl) {
     // Tunnel disabled — user manages their own public URL
     logger.info("Pancake plugin registered — webhook at /pancake/webhook");
-    logger.info(`Relay webhook URL: ${relay.getWebhookUrl()}`);
-    logger.info("Tunnel disabled — register your public URL with relay manually");
+    logger.info("Tunnel disabled — relay not registered; use your own public URL in Pancake Dashboard");
     return;
   }
 
