@@ -8,10 +8,18 @@ export interface OpenClawConfig {
   [key: string]: unknown;
 }
 
+function tunnelConfig(config: OpenClawConfig): { enabled?: boolean; type?: string } | undefined {
+  return config.plugins?.entries?.pancake?.config?.tunnel as { enabled?: boolean; type?: string } | undefined;
+}
+
+/** Whether the plugin runs cloudflared itself, for a quick or a named tunnel. */
+export function startsTunnel(config: OpenClawConfig): boolean {
+  return tunnelConfig(config)?.enabled !== false;
+}
+
 /** Whether the plugin starts a quick tunnel and registers it, i.e. whether the relay URL works. */
 export function usesRelay(config: OpenClawConfig): boolean {
-  const tunnel = config.plugins?.entries?.pancake?.config?.tunnel as { enabled?: boolean; type?: string } | undefined;
-  return tunnel?.enabled !== false && tunnel?.type !== "named";
+  return startsTunnel(config) && tunnelConfig(config)?.type !== "named";
 }
 
 /** Enable the plugin with the chosen target, keeping every other setting from an earlier setup. */

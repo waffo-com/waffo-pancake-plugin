@@ -12,7 +12,7 @@ import {
   replacedUrlNotice,
 } from "../dist/relay/identity.js";
 import { ensureCloudflaredBinary } from "../dist/setup/cloudflared.js";
-import { applyPluginConfig, usesRelay } from "../dist/setup/openclaw-config.js";
+import { applyPluginConfig, startsTunnel, usesRelay } from "../dist/setup/openclaw-config.js";
 
 const OPENCLAW_DIR = join(homedir(), ".openclaw");
 const CONFIG_FILE = join(OPENCLAW_DIR, "openclaw.json");
@@ -59,8 +59,8 @@ async function main() {
     process.exit(1);
   }
 
-  const relayUsed = usesRelay(JSON.parse(readFileSync(CONFIG_FILE, "utf8")));
-  if (relayUsed) {
+  const existingConfig = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
+  if (startsTunnel(existingConfig)) {
     try {
       ensureCloudflaredBinary(EXTENSIONS_DIR);
     } catch (err) {
@@ -132,7 +132,7 @@ async function main() {
   writeFileSync(CONFIG_FILE, JSON.stringify(updated, null, 2));
   console.log("✅ Config saved.\n");
 
-  if (!relayUsed) {
+  if (!usesRelay(updated)) {
     console.log("🎉 All set. Restart OpenClaw to apply.\n");
     console.log("Your tunnel settings were kept, so the plugin does not use the Waffo relay.");
     console.log("Keep your own public URL (ending in /pancake/webhook) in the Pancake Dashboard.\n");

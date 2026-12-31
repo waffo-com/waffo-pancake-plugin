@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import plugin from "../../src/index";
-import { applyPluginConfig, usesRelay } from "../../src/setup/openclaw-config";
+import { applyPluginConfig, startsTunnel, usesRelay } from "../../src/setup/openclaw-config";
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -58,9 +58,17 @@ describe("applyPluginConfig", () => {
   });
 });
 
-describe("usesRelay", () => {
-  const withTunnel = (tunnel?: object) => ({ plugins: { entries: { pancake: { config: { tunnel } } } } });
+const withTunnel = (tunnel?: object) => ({ plugins: { entries: { pancake: { config: { tunnel } } } } });
 
+describe("startsTunnel", () => {
+  it("is true for quick and named tunnels unless disabled", () => {
+    expect(startsTunnel({})).toBe(true);
+    expect(startsTunnel(withTunnel({ type: "named" }))).toBe(true);
+    expect(startsTunnel(withTunnel({ enabled: false, type: "named" }))).toBe(false);
+  });
+});
+
+describe("usesRelay", () => {
   it("is true by default and for quick tunnels", () => {
     expect(usesRelay({})).toBe(true);
     expect(usesRelay(withTunnel({ port: 19000 }))).toBe(true);
