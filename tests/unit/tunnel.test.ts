@@ -285,6 +285,49 @@ describe("TunnelManager — supervised reconnect", () => {
     manager.stop();
   });
 
+  it.each(["quick", "named"] as const)("keeps retrying when the first %s start fails", async (type) => {
+    vi.useFakeTimers();
+    const url = `https://${type}.example.com`;
+    const startFn = makeStartFn([url])
+      .mockRejectedValueOnce(new Error("429"))
+      .mockRejectedValueOnce(new Error("429"));
+    const manager = createTunnelManager(
+      { enabled: true, type, namedTunnelToken: "token", port: 18789 },
+      {},
+      { startQuickTunnelFn: startFn, startNamedTunnelFn: startFn, reconnectInitialBackoffMs: 100, healthCheckIntervalMs: 999_999 },
+    );
+
+    const started = manager.start();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(startFn).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await started).toBe(url);
+
+    // still supervised, with the backoff starting over
+    exitHandlers[0](1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(startFn).toHaveBeenCalledTimes(4);
+    manager.stop();
+  });
+
+  it("stop() ends the retries of a failed first start", async () => {
+    vi.useFakeTimers();
+    const startQuickTunnelFn = vi.fn().mockRejectedValue(new Error("offline"));
+    const manager = createTunnelManager(
+      { enabled: true, type: "quick", port: 18789 },
+      {},
+      { startQuickTunnelFn, reconnectInitialBackoffMs: 100 },
+    );
+
+    const started = manager.start();
+    await vi.advanceTimersByTimeAsync(50);
+    manager.stop();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(await started).toBeNull();
+    expect(startQuickTunnelFn).toHaveBeenCalledTimes(1);
+  });
+
   it("waits for a new hostname to resolve before giving up on it", async () => {
     vi.useFakeTimers();
     const startQuickTunnelFn = makeStartFn(["https://slow.trycloudflare.com", "https://next.trycloudflare.com"]);

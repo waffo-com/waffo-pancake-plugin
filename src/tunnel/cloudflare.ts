@@ -137,6 +137,7 @@ export async function startNamedTunnel(token: string): Promise<TunnelResult> {
 }
 
 export interface TunnelManager {
+  /** Resolves once the tunnel is up, retrying until then; null when it is disabled, misconfigured or stopped. */
   start: () => Promise<string | null>;
   stop: () => void;
   getUrl: () => string | null;
@@ -267,6 +268,16 @@ export function createTunnelManager(
     return config.type === "named" ? startNamed(config.namedTunnelToken!) : startQuick(config.port);
   }
 
+  async function waitForRetry(reason: string): Promise<void> {
+    const backoff = Math.min(
+      reconnectInitialBackoffMs * Math.pow(2, reconnectAttempt),
+      RECONNECT_MAX_BACKOFF_MS,
+    );
+    reconnectAttempt++;
+    logger.warn(`Tunnel reconnect (${reason}) in ${backoff / 1000}s (attempt ${reconnectAttempt})`);
+    await delay(backoff);
+  }
+
   async function reconnect(reason: string): Promise<void> {
     if (stopped) return;
 
@@ -280,14 +291,7 @@ export function createTunnelManager(
       currentTunnel = null;
     }
 
-    const backoff = Math.min(
-      reconnectInitialBackoffMs * Math.pow(2, reconnectAttempt),
-      RECONNECT_MAX_BACKOFF_MS,
-    );
-    reconnectAttempt++;
-    logger.warn(`Tunnel reconnect (${reason}) in ${backoff / 1000}s (attempt ${reconnectAttempt})`);
-
-    await delay(backoff);
+    await waitForRetry(reason);
     if (stopped) return;
 
     try {
@@ -333,11 +337,27 @@ export function createTunnelManager(
         }
       }
 
-      currentTunnel = await startTunnel();
-      publicUrl = currentTunnel.url;
-      attachExitHandler(currentTunnel);
-      startHealthCheck();
-      return publicUrl;
+      while (!stopped) {
+        let tunnel: TunnelResult;
+        try {
+          tunnel = await startTunnel();
+        } catch {
+          // startTunnel already logged the reason
+          if (!stopped) await waitForRetry("initial start failed");
+          continue;
+        }
+        if (stopped) {
+          tunnel.stop();
+          break;
+        }
+        currentTunnel = tunnel;
+        publicUrl = tunnel.url;
+        reconnectAttempt = 0;
+        attachExitHandler(tunnel);
+        startHealthCheck();
+        return publicUrl;
+      }
+      return null;
     },
 
     stop() {

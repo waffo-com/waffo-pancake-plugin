@@ -87,6 +87,8 @@ mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
 
 刚启动时，隧道域名可能要几分钟才生效，期间的通知会由 Pancake 自动重试。
 
+如果启动时隧道建立失败（例如网络未就绪），OpenClaw 插件会自动重试，成功后再输出 Webhook URL，无需重启。
+
 OpenClaw 插件会校验 Pancake 的签名，校验不通过的请求返回 401，不会触发通知。
 
 URL 由本机的 `~/.openclaw/pancake-relay-secret`（Hermes 为 `~/.hermes/pancake-relay-secret`）决定。换机器时请一并迁移，不要分享给他人；删除后会得到新的 URL。
