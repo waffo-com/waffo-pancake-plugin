@@ -12,7 +12,7 @@ vi.mock("cloudflared", () => {
 
     const t = {
       stop: mockStop,
-      on: (event: string, handler: (...args: unknown[]) => void) => t.once(event, handler),
+      addHandler: (handler: (output: string) => void) => t.once("output", handler as (...args: unknown[]) => void),
       once(event: string, handler: (...args: unknown[]) => void) {
         listeners[event] = listeners[event] ?? [];
         listeners[event].push(handler);
@@ -24,7 +24,7 @@ vi.mock("cloudflared", () => {
     };
 
     if (emitUrl) {
-      setTimeout(() => t.emit("url", "https://test-abc.trycloudflare.com"), 0);
+      setTimeout(() => t.emit("output", "https://test-abc.trycloudflare.com"), 0);
     } else {
       setTimeout(() => t.emit("connected"), 0);
     }
@@ -92,24 +92,27 @@ describe("TunnelManager", () => {
 });
 
 describe("startQuickTunnel", () => {
-  const API_URL = "https://api.trycloudflare.com";
+  const API_ERROR = 'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel"';
 
   function mockTunnel(...events: Array<[string, unknown]>) {
     vi.mocked(Tunnel.quick).mockImplementationOnce(() => {
-      const t = Object.assign(new EventEmitter(), { stop: vi.fn() });
+      const t = Object.assign(new EventEmitter(), {
+        stop: vi.fn(),
+        addHandler: (handler: (output: string) => void) => t.on("output", handler),
+      });
       setTimeout(() => events.forEach(([event, value]) => t.emit(event, value)), 0);
       return t as unknown as Tunnel;
     });
   }
 
   it("fails when cloudflared reports only its API host and exits", async () => {
-    mockTunnel(["url", API_URL], ["exit", 1]);
+    mockTunnel(["output", API_ERROR], ["exit", 1]);
     await expect(startQuickTunnel(18789)).rejects.toThrow(/exited with code 1/);
   });
 
-  it("keeps waiting for the tunnel URL after the API host", async () => {
-    mockTunnel(["url", API_URL], ["url", "https://real.trycloudflare.com"]);
-    expect((await startQuickTunnel(18789)).url).toBe("https://real.trycloudflare.com");
+  it.each(["https://real.trycloudflare.com", "https://real.z1.trycloudflare.com"])("keeps waiting after the API host for %s", async (url) => {
+    mockTunnel(["output", API_ERROR], ["output", `INF |  ${url}  |`]);
+    expect((await startQuickTunnel(18789)).url).toBe(url);
   });
 });
 

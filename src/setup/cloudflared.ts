@@ -13,9 +13,12 @@ export function isCloudflaredUsable(bin: string): boolean {
   }
 }
 
-/** Find the quick tunnel URL in cloudflared output. A failed request prints its API host, which is not a tunnel. */
+/**
+ * Find the quick tunnel URL in cloudflared output. The name may have several labels (`name.z1.trycloudflare.com`).
+ * A failed request prints its API host, which is not a tunnel.
+ */
 export function findQuickTunnelUrl(output: string): string | null {
-  return output.match(/https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/)?.[0] ?? null;
+  return output.match(/https:\/\/(?!api\.)(?:[a-z0-9-]+\.)+trycloudflare\.com/)?.[0] ?? null;
 }
 
 /**

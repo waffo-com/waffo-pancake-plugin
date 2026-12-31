@@ -16,6 +16,10 @@ describe("findQuickTunnelUrl", () => {
     expect(findQuickTunnelUrl(box)).toBe("https://api-demo-one.trycloudflare.com");
     expect(findQuickTunnelUrl(`${failure}\n${box}`)).toBe("https://api-demo-one.trycloudflare.com");
   });
+
+  it("finds a tunnel URL with more than one label", () => {
+    expect(findQuickTunnelUrl("INF |  https://demo-one.z1.trycloudflare.com  |")).toBe("https://demo-one.z1.trycloudflare.com");
+  });
 });
 
 describe("ensureCloudflaredBinary", () => {

@@ -26,9 +26,8 @@ describe("replaced URL reminder at startup", () => {
     startQuick.mockReset().mockImplementation(() => {
       const tunnel = {
         stop: vi.fn(),
-        on: (event: string, handler: (value?: string) => void) => tunnel.once(event, handler),
-        once(event: string, handler: (value?: string) => void) {
-          if (event === "url") setTimeout(() => handler("https://test.trycloudflare.com"), 0);
+        addHandler: (handler: (output: string) => void) => setTimeout(() => handler("https://test.trycloudflare.com"), 0),
+        once(event: string, handler: () => void) {
           if (event === "connected") setTimeout(() => handler(), 0);
           return tunnel;
         },

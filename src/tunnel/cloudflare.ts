@@ -40,10 +40,12 @@ export async function startQuickTunnel(port: number): Promise<TunnelResult> {
         reject(new Error("Tunnel startup timed out after 30s"));
       }, TUNNEL_STARTUP_TIMEOUT_MS);
 
-      t.on("url", (u: string) => {
-        if (!findQuickTunnelUrl(u)) return;
+      // The package's own "url" event misses names with more than one label.
+      t.addHandler((output) => {
+        const found = findQuickTunnelUrl(output);
+        if (!found) return;
         clearTimeout(timeout);
-        resolve(u);
+        resolve(found);
       });
 
       t.once("error", (err: Error) => {
