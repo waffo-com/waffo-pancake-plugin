@@ -4,11 +4,15 @@ import { logger } from "../utils/logger";
 interface TunnelResult {
   url: string;
   stop: () => void;
-  onClose: (handler: (code: number | null) => void) => void;
+  onExit: (handler: (code: number | null) => void) => void;
 }
 
 const TUNNEL_STARTUP_TIMEOUT_MS = 30_000;
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 60_000;
+/** A new hostname can take minutes to resolve, and replacing the tunnel starts that wait again. */
+const DEFAULT_DNS_GRACE_MS = 600_000;
+/** One failed lookup is usually the local network, not a reaped hostname. */
+const MAX_HEALTH_CHECK_FAILURES = 3;
 const DEFAULT_RECONNECT_INITIAL_BACKOFF_MS = 5_000;
 const RECONNECT_MAX_BACKOFF_MS = 300_000;
 
@@ -24,9 +28,11 @@ const RECONNECT_MAX_BACKOFF_MS = 300_000;
 export async function startQuickTunnel(port: number): Promise<TunnelResult> {
   logger.info(`Starting Cloudflare Quick Tunnel for localhost:${port}...`);
 
+  let stopFailedStart: (() => void) | undefined;
   try {
     const { Tunnel } = await import("cloudflared");
     const t = Tunnel.quick(`http://localhost:${port}`);
+    stopFailedStart = () => t.stop();
 
     const url = await new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -43,7 +49,7 @@ export async function startQuickTunnel(port: number): Promise<TunnelResult> {
         reject(err);
       });
 
-      (t as any).once("close", (code: number | null) => {
+      t.once("exit", (code: number | null) => {
         clearTimeout(timeout);
         reject(new Error(`cloudflared exited with code ${code} before establishing tunnel`));
       });
@@ -61,11 +67,12 @@ export async function startQuickTunnel(port: number): Promise<TunnelResult> {
         logger.info("Stopping Cloudflare Tunnel...");
         t.stop();
       },
-      onClose: (handler) => {
-        (t as any).once("close", handler);
+      onExit: (handler) => {
+        t.once("exit", handler);
       },
     };
   } catch (err) {
+    stopFailedStart?.();
     const message = err instanceof Error ? err.message : String(err);
     logger.error(`Failed to start Cloudflare Tunnel: ${message}`);
     throw new Error(`Tunnel startup failed: ${message}`);
@@ -80,9 +87,11 @@ export async function startQuickTunnel(port: number): Promise<TunnelResult> {
 export async function startNamedTunnel(token: string): Promise<TunnelResult> {
   logger.info("Starting named Cloudflare Tunnel...");
 
+  let stopFailedStart: (() => void) | undefined;
   try {
     const { Tunnel } = await import("cloudflared");
     const t = Tunnel.withToken(token);
+    stopFailedStart = () => t.stop();
 
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -99,7 +108,7 @@ export async function startNamedTunnel(token: string): Promise<TunnelResult> {
         reject(err);
       });
 
-      (t as any).once("close", (code: number | null) => {
+      t.once("exit", (code: number | null) => {
         clearTimeout(timeout);
         reject(new Error(`cloudflared exited with code ${code}`));
       });
@@ -113,11 +122,12 @@ export async function startNamedTunnel(token: string): Promise<TunnelResult> {
         logger.info("Stopping named Cloudflare Tunnel...");
         t.stop();
       },
-      onClose: (handler) => {
-        (t as any).once("close", handler);
+      onExit: (handler) => {
+        t.once("exit", handler);
       },
     };
   } catch (err) {
+    stopFailedStart?.();
     const message = err instanceof Error ? err.message : String(err);
     logger.error(`Failed to start named Cloudflare Tunnel: ${message}`);
     throw new Error(`Named tunnel startup failed: ${message}`);
@@ -134,7 +144,7 @@ export interface TunnelManagerCallbacks {
   /**
    * Fired whenever the tunnel reconnects with a new URL — i.e., not on the
    * initial start (the caller already has that URL via the start() return value),
-   * but on every subsequent URL change (close → reconnect, or health check → forced reconnect).
+   * but on every subsequent URL change (process exit → reconnect, or health check → forced reconnect).
    *
    * Use this to re-register the new URL with downstream services like the relay.
    */
@@ -152,6 +162,7 @@ export interface TunnelManagerConfig {
 export interface TunnelManagerInternalOptions {
   healthCheckIntervalMs?: number;
   reconnectInitialBackoffMs?: number;
+  dnsGraceMs?: number;
   /** Returns true if the hostname is healthy (DNS resolves), false otherwise. */
   healthCheck?: (hostname: string) => Promise<boolean>;
   /** Override startQuickTunnel for tests. */
@@ -164,7 +175,7 @@ export interface TunnelManagerInternalOptions {
  * Create a tunnel manager that supervises a Cloudflare Tunnel.
  *
  * For Quick Tunnels (type: "quick") it provides automatic recovery from two failure modes:
- * - cloudflared process exits unexpectedly (handled via close event)
+ * - cloudflared process exits unexpectedly (handled via exit event)
  * - Cloudflare reaps the trycloudflare.com hostname while the process is still alive
  *   (handled via periodic DNS health check)
  *
@@ -178,6 +189,7 @@ export function createTunnelManager(
 ): TunnelManager {
   const healthCheckIntervalMs = internal.healthCheckIntervalMs ?? DEFAULT_HEALTH_CHECK_INTERVAL_MS;
   const reconnectInitialBackoffMs = internal.reconnectInitialBackoffMs ?? DEFAULT_RECONNECT_INITIAL_BACKOFF_MS;
+  const dnsGraceMs = internal.dnsGraceMs ?? DEFAULT_DNS_GRACE_MS;
   const healthCheck = internal.healthCheck ?? defaultHealthCheck;
   const startQuick = internal.startQuickTunnelFn ?? startQuickTunnel;
   const startNamed = internal.startNamedTunnelFn ?? startNamedTunnel;
@@ -199,31 +211,47 @@ export function createTunnelManager(
   function startHealthCheck() {
     if (config.type !== "quick") return;
     clearHealthCheck();
-    healthCheckTimer = setInterval(() => {
+    const startedAt = Date.now();
+    let resolvedOnce = false;
+    let failures = 0;
+    const timer = setInterval(() => {
       if (stopped || !publicUrl) return;
       const hostname = safeHostname(publicUrl);
       if (!hostname) return;
       healthCheck(hostname)
         .then((ok) => {
-          if (stopped) return;
-          if (!ok) {
-            logger.warn(`Tunnel health check failed for ${hostname} — forcing reconnect`);
-            scheduleReconnect("health check failed");
+          if (stopped || healthCheckTimer !== timer) return;
+          if (ok) {
+            resolvedOnce = true;
+            failures = 0;
+            return;
           }
+          failures++;
+          const giveUp = resolvedOnce
+            ? failures >= MAX_HEALTH_CHECK_FAILURES
+            : Date.now() - startedAt >= dnsGraceMs;
+          if (!giveUp) {
+            logger.info(`Tunnel hostname ${hostname} does not resolve ${resolvedOnce ? "right now" : "yet"}`);
+            return;
+          }
+          logger.warn(`Tunnel health check failed for ${hostname} — forcing reconnect`);
+          scheduleReconnect("health check failed");
         })
         .catch((err) => {
           const message = err instanceof Error ? err.message : String(err);
           logger.error(`Health check error: ${message}`);
         });
     }, healthCheckIntervalMs);
-    if (typeof healthCheckTimer.unref === "function") healthCheckTimer.unref();
+    healthCheckTimer = timer;
+    if (typeof timer.unref === "function") timer.unref();
   }
 
-  function attachCloseHandler(tunnel: TunnelResult) {
-    tunnel.onClose((code: number | null) => {
-      if (stopped) return;
+  function attachExitHandler(tunnel: TunnelResult) {
+    tunnel.onExit((code: number | null) => {
+      // A tunnel we replaced may take a while to exit; only the current one matters.
+      if (stopped || tunnel !== currentTunnel) return;
       logger.warn(`Tunnel process exited unexpectedly (code ${code})`);
-      scheduleReconnect("close event");
+      scheduleReconnect("process exited");
     });
   }
 
@@ -233,6 +261,10 @@ export function createTunnelManager(
     void reconnect(reason).finally(() => {
       reconnecting = false;
     });
+  }
+
+  function startTunnel(): Promise<TunnelResult> {
+    return config.type === "named" ? startNamed(config.namedTunnelToken!) : startQuick(config.port);
   }
 
   async function reconnect(reason: string): Promise<void> {
@@ -259,16 +291,18 @@ export function createTunnelManager(
     if (stopped) return;
 
     try {
-      const newTunnel = await startQuick(config.port);
+      const newTunnel = await startTunnel();
       if (stopped) {
         try { newTunnel.stop(); } catch { /* ignore */ }
         return;
       }
-      attachCloseHandler(newTunnel);
+      attachExitHandler(newTunnel);
       currentTunnel = newTunnel;
+      const urlChanged = publicUrl !== newTunnel.url;
       publicUrl = newTunnel.url;
       reconnectAttempt = 0;
       startHealthCheck();
+      if (!urlChanged) return;
       try {
         await callbacks.onUrlChange?.(newTunnel.url);
       } catch (err) {
@@ -295,15 +329,11 @@ export function createTunnelManager(
           logger.error("Named tunnel requires namedTunnelToken in config");
           return null;
         }
-        currentTunnel = await startNamed(config.namedTunnelToken);
-        publicUrl = currentTunnel.url;
-        attachCloseHandler(currentTunnel);
-        return publicUrl;
       }
 
-      currentTunnel = await startQuick(config.port);
+      currentTunnel = await startTunnel();
       publicUrl = currentTunnel.url;
-      attachCloseHandler(currentTunnel);
+      attachExitHandler(currentTunnel);
       startHealthCheck();
       return publicUrl;
     },

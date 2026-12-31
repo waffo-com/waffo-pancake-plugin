@@ -85,6 +85,10 @@ mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
 
 配置一次，永不过期。插件重启后 URL 不会变。
 
+刚启动时，隧道域名可能要几分钟才生效，期间的通知会由 Pancake 自动重试。
+
+OpenClaw 插件会校验 Pancake 的签名，校验不通过的请求返回 401，不会触发通知。
+
 URL 由本机的 `~/.openclaw/pancake-relay-secret`（Hermes 为 `~/.hermes/pancake-relay-secret`）决定。换机器时请一并迁移，不要分享给他人；删除后会得到新的 URL。
 
 > **从 0.5.0 之前的版本升级**：重新运行 `openclaw-setup` 或 `hermes-setup`，会得到新的 Webhook URL，请到 Dashboard 把旧的 `relay.waffo.ai` 地址换成新的。已有的隧道等配置会保留。关闭了内置隧道或使用 `named` 隧道的安装不经过中继，继续用自己的公网地址即可。

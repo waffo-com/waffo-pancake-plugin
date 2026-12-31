@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, openSync, closeSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
@@ -302,24 +302,21 @@ async function startTunnel() {
 
   console.log("🚇 Starting Cloudflare Tunnel…");
 
-  // Clear old log
-  try { writeFileSync(TUNNEL_LOG, ""); } catch {}
-
-  // Spawn cloudflared detached - survives after setup exits
+  // cloudflared writes to the log file itself: a pipe through this process would keep setup
+  // open, and closing setup would then stop the tunnel.
+  const logFd = openSync(TUNNEL_LOG, "w");
   const child = spawn(cfBin, ["tunnel", "--url", "http://localhost:8644"], {
     detached: true,
-    stdio: ["ignore", "inherit", "pipe"],
+    stdio: ["ignore", logFd, logFd],
   });
-
-  // Redirect stderr (cloudflared logs) to log file
-  const fs = await import("node:fs");
-  const logStream = fs.createWriteStream(TUNNEL_LOG, { flags: "w" });
-  child.stderr.pipe(logStream);
-
+  closeSync(logFd);
+  let exited = false;
+  child.once("error", () => { exited = true; });
+  child.once("exit", () => { exited = true; });
   child.unref();
 
   // Wait up to 30s for tunnel URL to appear in log
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 60 && !exited; i++) {
     await new Promise((r) => setTimeout(r, 500));
     try {
       const log = readFileSync(TUNNEL_LOG, "utf8");
@@ -333,6 +330,8 @@ async function startTunnel() {
     } catch {}
   }
 
+  child.kill();
+  console.log(`   Details: ${TUNNEL_LOG}`);
   return null;
 }
 

@@ -91,7 +91,7 @@ describe("TunnelManager", () => {
 // New tests use the dependency injection API (third arg) for full control over
 // tunnel lifecycle and health checks. These do not depend on the cloudflared mock above.
 describe("TunnelManager — supervised reconnect", () => {
-  let closeHandlers: Array<(code: number | null) => void>;
+  let exitHandlers: Array<(code: number | null) => void>;
 
   function makeStartFn(urls: string[]) {
     let i = 0;
@@ -100,15 +100,15 @@ describe("TunnelManager — supervised reconnect", () => {
       return {
         url,
         stop: vi.fn(),
-        onClose: vi.fn((h: (code: number | null) => void) => {
-          closeHandlers.push(h);
+        onExit: vi.fn((h: (code: number | null) => void) => {
+          exitHandlers.push(h);
         }),
       };
     });
   }
 
   beforeEach(() => {
-    closeHandlers = [];
+    exitHandlers = [];
   });
 
   afterEach(() => {
@@ -138,7 +138,7 @@ describe("TunnelManager — supervised reconnect", () => {
     expect(onUrlChange).not.toHaveBeenCalled();
 
     // simulate cloudflared crash
-    closeHandlers[0](1);
+    exitHandlers[0](1);
 
     // advance through backoff + microtasks
     await vi.advanceTimersByTimeAsync(150);
@@ -151,10 +151,10 @@ describe("TunnelManager — supervised reconnect", () => {
     manager.stop();
   });
 
-  it("forces reconnect when DNS health check fails", async () => {
+  it("replaces a tunnel whose hostname stops resolving, but not on a brief DNS failure", async () => {
     vi.useFakeTimers();
     const onUrlChange = vi.fn();
-    const healthCheck = vi.fn().mockResolvedValue(false);
+    const healthCheck = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
     const startQuickTunnelFn = makeStartFn([
       "https://alive.trycloudflare.com",
       "https://recovered.trycloudflare.com",
@@ -174,10 +174,12 @@ describe("TunnelManager — supervised reconnect", () => {
     await manager.start();
     expect(manager.getUrl()).toBe("https://alive.trycloudflare.com");
 
-    // trigger one health check tick
+    // resolves once, then fails twice: kept
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(startQuickTunnelFn).toHaveBeenCalledTimes(1);
+
+    // third failure in a row, then the backoff
     await vi.advanceTimersByTimeAsync(1_000);
-    // let DNS promise resolve and reconnect kick in
-    await vi.advanceTimersByTimeAsync(150);
 
     expect(healthCheck).toHaveBeenCalledWith("alive.trycloudflare.com");
     expect(startQuickTunnelFn).toHaveBeenCalledTimes(2);
@@ -207,7 +209,7 @@ describe("TunnelManager — supervised reconnect", () => {
 
     await manager.start();
     manager.stop();
-    closeHandlers[0](0);
+    exitHandlers[0](0);
 
     await vi.advanceTimersByTimeAsync(500);
 
@@ -225,8 +227,8 @@ describe("TunnelManager — supervised reconnect", () => {
       const result = {
         url: calls === 1 ? "https://first.trycloudflare.com" : "https://third.trycloudflare.com",
         stop: vi.fn(),
-        onClose: vi.fn((h: (code: number | null) => void) => {
-          closeHandlers.push(h);
+        onExit: vi.fn((h: (code: number | null) => void) => {
+          exitHandlers.push(h);
         }),
       };
       return result;
@@ -243,7 +245,7 @@ describe("TunnelManager — supervised reconnect", () => {
     );
 
     await manager.start();
-    closeHandlers[0](1);
+    exitHandlers[0](1);
 
     // first reconnect attempt: 100ms backoff → fails
     await vi.advanceTimersByTimeAsync(150);
@@ -255,6 +257,64 @@ describe("TunnelManager — supervised reconnect", () => {
     expect(manager.getUrl()).toBe("https://third.trycloudflare.com");
     expect(onUrlChange).toHaveBeenCalledWith("https://third.trycloudflare.com");
 
+    manager.stop();
+  });
+
+  it("waits for a new hostname to resolve before giving up on it", async () => {
+    vi.useFakeTimers();
+    const startQuickTunnelFn = makeStartFn(["https://slow.trycloudflare.com", "https://next.trycloudflare.com"]);
+    const manager = createTunnelManager(
+      { enabled: true, type: "quick", port: 18789 },
+      {},
+      { startQuickTunnelFn, reconnectInitialBackoffMs: 100, healthCheck: async () => false },
+    );
+
+    await manager.start();
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(startQuickTunnelFn).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(60_000 + 200);
+    expect(startQuickTunnelFn).toHaveBeenCalledTimes(2);
+    manager.stop();
+  });
+
+  it("ignores the late exit of a tunnel it already replaced", async () => {
+    vi.useFakeTimers();
+    const startQuickTunnelFn = makeStartFn(["https://old.trycloudflare.com", "https://new.trycloudflare.com"]);
+    const manager = createTunnelManager(
+      { enabled: true, type: "quick", port: 18789 },
+      {},
+      { startQuickTunnelFn, reconnectInitialBackoffMs: 100, healthCheckIntervalMs: 1_000, dnsGraceMs: 1_000, healthCheck: async () => false },
+    );
+
+    await manager.start();
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(manager.getUrl()).toBe("https://new.trycloudflare.com");
+
+    exitHandlers[0](0);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(startQuickTunnelFn).toHaveBeenCalledTimes(2);
+    manager.stop();
+  });
+
+  it("restarts a named tunnel as a named tunnel, without reporting a new URL", async () => {
+    vi.useFakeTimers();
+    const onUrlChange = vi.fn();
+    const startQuickTunnelFn = makeStartFn(["https://quick.trycloudflare.com"]);
+    const startNamedTunnelFn = makeStartFn(["(configured domain)"]);
+    const manager = createTunnelManager(
+      { enabled: true, type: "named", namedTunnelToken: "token", port: 18789 },
+      { onUrlChange },
+      { startQuickTunnelFn, startNamedTunnelFn, reconnectInitialBackoffMs: 100 },
+    );
+
+    await manager.start();
+    exitHandlers[0](1);
+    await vi.advanceTimersByTimeAsync(150);
+
+    expect(startNamedTunnelFn).toHaveBeenCalledTimes(2);
+    expect(startQuickTunnelFn).not.toHaveBeenCalled();
+    expect(onUrlChange).not.toHaveBeenCalled();
     manager.stop();
   });
 });
