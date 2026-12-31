@@ -204,6 +204,8 @@ cloudflared tunnel --url http://localhost:8644
 npx -p @waffo/pancake-plugin hermes-setup --register https://xxx.trycloudflare.com
 ```
 
+Relay 只接受 `https://<name>.trycloudflare.com` 这种一级地址；如果分到 `https://<name>.z1.trycloudflare.com` 这样的多级地址，请停掉 cloudflared 重新启动，换到一级地址后再注册。一键安装和 OpenClaw 插件会自动重新申请。
+
 </details>
 
 ### Hermes 通知效果

@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, openSync, closeSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
-import { execSync, spawn } from "node:child_process";
+import { execSync } from "node:child_process";
 import {
   RELAY_BASE_URL,
   getOrCreateRelayIdentity,
   loadRelayIdentity,
   replacedUrlNotice,
 } from "../dist/relay/identity.js";
-import { ensureCloudflaredBinary, findQuickTunnelUrl, isCloudflaredUsable } from "../dist/setup/cloudflared.js";
+import { ensureCloudflaredBinary, isCloudflaredUsable, startBackgroundTunnel } from "../dist/setup/cloudflared.js";
 import { bindWebhookToLoopback, findHermesBin, supportsPlatformDelivery } from "../dist/setup/hermes.js";
 
 const HERMES_DIR = join(homedir(), ".hermes");
@@ -302,34 +302,14 @@ async function startTunnel() {
 
   console.log("🚇 Starting Cloudflare Tunnel…");
 
-  // cloudflared writes to the log file itself: a pipe through this process would keep setup
-  // open, and closing setup would then stop the tunnel.
-  const logFd = openSync(TUNNEL_LOG, "w");
-  const child = spawn(cfBin, ["tunnel", "--url", "http://localhost:8644"], {
-    detached: true,
-    stdio: ["ignore", logFd, logFd],
-  });
-  closeSync(logFd);
-  let exited = false;
-  child.once("error", () => { exited = true; });
-  child.once("exit", () => { exited = true; });
-  child.unref();
-
-  // Wait up to 30s for tunnel URL to appear in log
-  for (let i = 0; i < 60 && !exited; i++) {
-    await new Promise((r) => setTimeout(r, 500));
-    try {
-      const url = findQuickTunnelUrl(readFileSync(TUNNEL_LOG, "utf8"));
-      if (url && !exited) {
-        const state = loadState();
-        state.tunnelPid = child.pid;
-        saveState(state);
-        return url;
-      }
-    } catch {}
+  const tunnel = await startBackgroundTunnel(cfBin, "http://localhost:8644", TUNNEL_LOG);
+  if (tunnel) {
+    const state = loadState();
+    state.tunnelPid = tunnel.pid;
+    saveState(state);
+    return tunnel.url;
   }
 
-  child.kill();
   console.log(`   Details: ${TUNNEL_LOG}`);
   return null;
 }

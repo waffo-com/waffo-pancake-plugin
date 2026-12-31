@@ -110,9 +110,26 @@ describe("startQuickTunnel", () => {
     await expect(startQuickTunnel(18789)).rejects.toThrow(/exited with code 1/);
   });
 
-  it.each(["https://real.trycloudflare.com", "https://real.z1.trycloudflare.com"])("keeps waiting after the API host for %s", async (url) => {
-    mockTunnel(["output", API_ERROR], ["output", `INF |  ${url}  |`]);
-    expect((await startQuickTunnel(18789)).url).toBe(url);
+  it("keeps waiting after the API host", async () => {
+    mockTunnel(["output", API_ERROR], ["output", "INF |  https://real.trycloudflare.com  |"]);
+    expect((await startQuickTunnel(18789)).url).toBe("https://real.trycloudflare.com");
+  });
+
+  it("stops a tunnel whose URL the relay does not accept, and starts another", async () => {
+    mockTunnel(["output", "INF |  https://real.z1.trycloudflare.com  |"]);
+    mockTunnel(["output", "INF |  https://next.trycloudflare.com  |"]);
+    vi.mocked(Tunnel.quick).mockClear();
+    const manager = createTunnelManager(
+      { enabled: true, type: "quick", port: 18789 },
+      {},
+      { reconnectInitialBackoffMs: 1 },
+    );
+
+    expect(await manager.start()).toBe("https://next.trycloudflare.com");
+    const [rejected, active] = vi.mocked(Tunnel.quick).mock.results.map((r) => r.value as Tunnel);
+    expect(rejected.stop).toHaveBeenCalledTimes(1);
+    expect(active.stop).not.toHaveBeenCalled();
+    manager.stop();
   });
 });
 

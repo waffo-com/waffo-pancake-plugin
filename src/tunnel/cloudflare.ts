@@ -1,5 +1,5 @@
 import { lookup as dnsLookup } from "node:dns/promises";
-import { findQuickTunnelUrl } from "../setup/cloudflared";
+import { findQuickTunnelUrl, isRelayTunnelUrl } from "../setup/cloudflared";
 import { logger } from "../utils/logger";
 
 interface TunnelResult {
@@ -45,7 +45,8 @@ export async function startQuickTunnel(port: number): Promise<TunnelResult> {
         const found = findQuickTunnelUrl(output);
         if (!found) return;
         clearTimeout(timeout);
-        resolve(found);
+        if (isRelayTunnelUrl(found)) resolve(found);
+        else reject(new Error(`the relay does not support ${found}`));
       });
 
       t.once("error", (err: Error) => {

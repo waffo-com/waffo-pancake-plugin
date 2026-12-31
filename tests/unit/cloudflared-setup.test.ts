@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureCloudflaredBinary, findQuickTunnelUrl, isCloudflaredUsable } from "../../src/setup/cloudflared";
+import {
+  ensureCloudflaredBinary,
+  findQuickTunnelUrl,
+  isCloudflaredUsable,
+  isRelayTunnelUrl,
+  startBackgroundTunnel,
+} from "../../src/setup/cloudflared";
 
 describe("findQuickTunnelUrl", () => {
   const failure = 'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: connection refused';
@@ -17,9 +23,64 @@ describe("findQuickTunnelUrl", () => {
     expect(findQuickTunnelUrl(`${failure}\n${box}`)).toBe("https://api-demo-one.trycloudflare.com");
   });
 
-  it("finds a tunnel URL with more than one label", () => {
-    expect(findQuickTunnelUrl("INF |  https://demo-one.z1.trycloudflare.com  |")).toBe("https://demo-one.z1.trycloudflare.com");
+  it("finds a tunnel URL with more than one label, which the relay does not accept", () => {
+    const url = findQuickTunnelUrl("INF |  https://demo-one.z1.trycloudflare.com  |");
+    expect(url).toBe("https://demo-one.z1.trycloudflare.com");
+    expect(isRelayTunnelUrl(url!)).toBe(false);
+    expect(isRelayTunnelUrl("https://demo-one.trycloudflare.com")).toBe(true);
   });
+});
+
+describe("startBackgroundTunnel", () => {
+  let dir: string;
+  let pids: string;
+
+  /** Stand-in for cloudflared that prints one URL per start, then keeps running. */
+  function writeBin(firstUrl: string, laterUrl: string) {
+    const bin = join(dir, "cloudflared");
+    writeFileSync(
+      bin,
+      `#!/bin/sh\nif [ -f "${pids}" ]; then url=${laterUrl}; else url=${firstUrl}; fi\necho $$ >> "${pids}"\necho "INF |  $url  |"\nexec sleep 60\n`,
+      { mode: 0o755 },
+    );
+    return bin;
+  }
+  const startedPids = () => readFileSync(pids, "utf8").trim().split("\n").map(Number);
+  const isRunning = (pid: number) => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "pancake-tunnel-"));
+    pids = join(dir, "pids");
+  });
+  afterEach(() => {
+    startedPids().filter(isRunning).forEach((pid) => process.kill(pid));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("replaces a tunnel whose URL the relay does not accept", async () => {
+    const bin = writeBin("https://first.z1.trycloudflare.com", "https://second.trycloudflare.com");
+    const tunnel = await startBackgroundTunnel(bin, "http://localhost:8644", join(dir, "log"), 1);
+
+    const [first, second] = startedPids();
+    expect(tunnel).toEqual({ url: "https://second.trycloudflare.com", pid: second });
+    expect(isRunning(second)).toBe(true);
+    await vi.waitFor(() => expect(isRunning(first)).toBe(false));
+  });
+
+  it("gives up after several unusable URLs and leaves no tunnel running", async () => {
+    const url = "https://demo.z1.trycloudflare.com";
+    const tunnel = await startBackgroundTunnel(writeBin(url, url), "http://localhost:8644", join(dir, "log"), 1);
+
+    expect(tunnel).toBeNull();
+    expect(startedPids()).toHaveLength(5);
+    await vi.waitFor(() => expect(startedPids().some(isRunning)).toBe(false));
+  }, 15_000);
 });
 
 describe("ensureCloudflaredBinary", () => {
