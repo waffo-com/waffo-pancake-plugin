@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { createTunnelManager } from "../../src/tunnel/cloudflare";
+import { EventEmitter } from "node:events";
+import { Tunnel } from "cloudflared";
+import { createTunnelManager, startQuickTunnel } from "../../src/tunnel/cloudflare";
 
 // Mock the cloudflared module using the EventEmitter-based Tunnel class
 vi.mock("cloudflared", () => {
@@ -10,6 +12,7 @@ vi.mock("cloudflared", () => {
 
     const t = {
       stop: mockStop,
+      on: (event: string, handler: (...args: unknown[]) => void) => t.once(event, handler),
       once(event: string, handler: (...args: unknown[]) => void) {
         listeners[event] = listeners[event] ?? [];
         listeners[event].push(handler);
@@ -85,6 +88,28 @@ describe("TunnelManager", () => {
     expect(manager.getUrl()).toBe("https://test-abc.trycloudflare.com");
     manager.stop();
     expect(manager.getUrl()).toBeNull();
+  });
+});
+
+describe("startQuickTunnel", () => {
+  const API_URL = "https://api.trycloudflare.com";
+
+  function mockTunnel(...events: Array<[string, unknown]>) {
+    vi.mocked(Tunnel.quick).mockImplementationOnce(() => {
+      const t = Object.assign(new EventEmitter(), { stop: vi.fn() });
+      setTimeout(() => events.forEach(([event, value]) => t.emit(event, value)), 0);
+      return t as unknown as Tunnel;
+    });
+  }
+
+  it("fails when cloudflared reports only its API host and exits", async () => {
+    mockTunnel(["url", API_URL], ["exit", 1]);
+    await expect(startQuickTunnel(18789)).rejects.toThrow(/exited with code 1/);
+  });
+
+  it("keeps waiting for the tunnel URL after the API host", async () => {
+    mockTunnel(["url", API_URL], ["url", "https://real.trycloudflare.com"]);
+    expect((await startQuickTunnel(18789)).url).toBe("https://real.trycloudflare.com");
   });
 });
 
@@ -294,6 +319,39 @@ describe("TunnelManager — supervised reconnect", () => {
     exitHandlers[0](0);
     await vi.advanceTimersByTimeAsync(300);
     expect(startQuickTunnelFn).toHaveBeenCalledTimes(2);
+    manager.stop();
+  });
+
+  it("reconnects when the new tunnel exits before onUrlChange finishes", async () => {
+    vi.useFakeTimers();
+    let finishFirst = () => {};
+    const onUrlChange = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValue(undefined);
+    const startQuickTunnelFn = makeStartFn([
+      "https://first.trycloudflare.com",
+      "https://second.trycloudflare.com",
+      "https://third.trycloudflare.com",
+    ]);
+    const manager = createTunnelManager(
+      { enabled: true, type: "quick", port: 18789 },
+      { onUrlChange },
+      { startQuickTunnelFn, reconnectInitialBackoffMs: 100, healthCheckIntervalMs: 999_999 },
+    );
+
+    await manager.start();
+    exitHandlers[0](1);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(onUrlChange).toHaveBeenCalledTimes(1);
+
+    // exit fires only once, so it must not be dropped
+    exitHandlers[1](1);
+    finishFirst();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(startQuickTunnelFn).toHaveBeenCalledTimes(3);
+    expect(manager.getUrl()).toBe("https://third.trycloudflare.com");
+    expect(onUrlChange).toHaveBeenLastCalledWith("https://third.trycloudflare.com");
     manager.stop();
   });
 

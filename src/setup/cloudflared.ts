@@ -13,6 +13,11 @@ export function isCloudflaredUsable(bin: string): boolean {
   }
 }
 
+/** Find the quick tunnel URL in cloudflared output. A failed request prints its API host, which is not a tunnel. */
+export function findQuickTunnelUrl(output: string): string | null {
+  return output.match(/https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/)?.[0] ?? null;
+}
+
 /**
  * Make sure the `cloudflared` npm package under installDir has its binary, and return the path.
  *

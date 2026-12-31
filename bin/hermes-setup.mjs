@@ -11,7 +11,7 @@ import {
   loadRelayIdentity,
   replacedUrlNotice,
 } from "../dist/relay/identity.js";
-import { ensureCloudflaredBinary, isCloudflaredUsable } from "../dist/setup/cloudflared.js";
+import { ensureCloudflaredBinary, findQuickTunnelUrl, isCloudflaredUsable } from "../dist/setup/cloudflared.js";
 import { bindWebhookToLoopback, findHermesBin, supportsPlatformDelivery } from "../dist/setup/hermes.js";
 
 const HERMES_DIR = join(homedir(), ".hermes");
@@ -319,13 +319,12 @@ async function startTunnel() {
   for (let i = 0; i < 60 && !exited; i++) {
     await new Promise((r) => setTimeout(r, 500));
     try {
-      const log = readFileSync(TUNNEL_LOG, "utf8");
-      const match = log.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-      if (match) {
+      const url = findQuickTunnelUrl(readFileSync(TUNNEL_LOG, "utf8"));
+      if (url && !exited) {
         const state = loadState();
         state.tunnelPid = child.pid;
         saveState(state);
-        return match[0];
+        return url;
       }
     } catch {}
   }

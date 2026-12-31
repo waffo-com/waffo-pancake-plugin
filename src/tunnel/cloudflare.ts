@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from "node:dns/promises";
+import { findQuickTunnelUrl } from "../setup/cloudflared";
 import { logger } from "../utils/logger";
 
 interface TunnelResult {
@@ -39,7 +40,8 @@ export async function startQuickTunnel(port: number): Promise<TunnelResult> {
         reject(new Error("Tunnel startup timed out after 30s"));
       }, TUNNEL_STARTUP_TIMEOUT_MS);
 
-      t.once("url", (u: string) => {
+      t.on("url", (u: string) => {
+        if (!findQuickTunnelUrl(u)) return;
         clearTimeout(timeout);
         resolve(u);
       });
@@ -258,9 +260,7 @@ export function createTunnelManager(
   function scheduleReconnect(reason: string) {
     if (stopped || reconnecting) return;
     reconnecting = true;
-    void reconnect(reason).finally(() => {
-      reconnecting = false;
-    });
+    void reconnect(reason);
   }
 
   function startTunnel(): Promise<TunnelResult> {
@@ -302,6 +302,8 @@ export function createTunnelManager(
       publicUrl = newTunnel.url;
       reconnectAttempt = 0;
       startHealthCheck();
+      // The new tunnel may exit while onUrlChange is still running.
+      reconnecting = false;
       if (!urlChanged) return;
       try {
         await callbacks.onUrlChange?.(newTunnel.url);

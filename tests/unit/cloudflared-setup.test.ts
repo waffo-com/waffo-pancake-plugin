@@ -2,7 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureCloudflaredBinary, isCloudflaredUsable } from "../../src/setup/cloudflared";
+import { ensureCloudflaredBinary, findQuickTunnelUrl, isCloudflaredUsable } from "../../src/setup/cloudflared";
+
+describe("findQuickTunnelUrl", () => {
+  const failure = 'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: connection refused';
+
+  it("ignores the API host in a failed request", () => {
+    expect(findQuickTunnelUrl(failure)).toBeNull();
+  });
+
+  it("finds the tunnel URL, including after a failed request", () => {
+    const box = "INF |  https://api-demo-one.trycloudflare.com  |";
+    expect(findQuickTunnelUrl(box)).toBe("https://api-demo-one.trycloudflare.com");
+    expect(findQuickTunnelUrl(`${failure}\n${box}`)).toBe("https://api-demo-one.trycloudflare.com");
+  });
+});
 
 describe("ensureCloudflaredBinary", () => {
   let dir: string;
