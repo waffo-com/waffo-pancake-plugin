@@ -1,21 +1,17 @@
+import { verifyWebhook } from "@waffo/pancake-ts";
 import { logger } from "../utils/logger";
 
+/** Whether the request was signed by Pancake for this mode. Anything that cannot be verified is rejected. */
 export function verifyWebhookSignature(
   body: string,
   signatureHeader: string | undefined,
-  mode: "test" | "prod",
+  mode: "test" | "prod" | undefined,
 ): boolean {
-  if (!signatureHeader) {
-    logger.warn("Missing X-Waffo-Signature header");
-    return false;
-  }
-
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { verifyWebhook } = require("@waffo/pancake-ts");
-    return verifyWebhook(body, signatureHeader, mode);
-  } catch {
-    logger.warn("@waffo/pancake-ts not available, skipping signature verification");
+    verifyWebhook(body, signatureHeader, { environment: mode });
     return true;
+  } catch (err) {
+    logger.warn(`Webhook rejected: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
   }
 }

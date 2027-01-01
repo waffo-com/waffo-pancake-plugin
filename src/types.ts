@@ -107,7 +107,8 @@ export interface EventRecord {
 
 export interface PancakeState {
   processedIds: string[];
-  pluginId: string | null;
+  /** Written by versions before 0.5.0; only used to name the URL to replace. */
+  pluginId?: string | null;
   events: EventRecord[];
   stats: {
     totalReceived: number;

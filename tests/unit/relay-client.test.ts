@@ -1,13 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createRelayClient } from "../../src/relay/client";
 
+const IDENTITY = { pluginId: "test-uuid-123", pluginSecret: "test-secret" };
+
 describe("RelayClient", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
   it("returns permanent webhook URL based on pluginId", () => {
-    const client = createRelayClient("test-uuid-123");
+    const client = createRelayClient(IDENTITY);
     expect(client.getWebhookUrl()).toBe("https://relay.waffo.ai/webhook/test-uuid-123");
     expect(client.getPluginId()).toBe("test-uuid-123");
   });
@@ -17,7 +19,7 @@ describe("RelayClient", () => {
       new Response(JSON.stringify({ ok: true }), { status: 200 }),
     );
 
-    const client = createRelayClient("test-uuid-123");
+    const client = createRelayClient(IDENTITY);
     const result = await client.register("https://abc.trycloudflare.com");
 
     expect(result).toBe(true);
@@ -26,6 +28,7 @@ describe("RelayClient", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         pluginId: "test-uuid-123",
+        pluginSecret: "test-secret",
         targetUrl: "https://abc.trycloudflare.com",
       }),
     });
@@ -34,7 +37,7 @@ describe("RelayClient", () => {
   it("returns false when relay is unreachable", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Network error"));
 
-    const client = createRelayClient("test-uuid-123");
+    const client = createRelayClient(IDENTITY);
     const result = await client.register("https://abc.trycloudflare.com");
 
     expect(result).toBe(false);
@@ -45,7 +48,7 @@ describe("RelayClient", () => {
       new Response("error", { status: 500 }),
     );
 
-    const client = createRelayClient("test-uuid-123");
+    const client = createRelayClient(IDENTITY);
     const result = await client.register("https://abc.trycloudflare.com");
 
     expect(result).toBe(false);

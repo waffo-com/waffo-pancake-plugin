@@ -8,10 +8,12 @@ import { createRetryEventTool } from "./tools/retry-event";
 import { createJsonStore } from "./store/json-store";
 import { createTunnelManager } from "./tunnel/cloudflare";
 import { createRelayClient } from "./relay/client";
+import { getOrCreateRelayIdentity, replacedUrlNotice } from "./relay/identity";
 import { pluginConfigSchema } from "./config";
 import { logger } from "./utils/logger";
 
 const STATE_FILE = join(homedir(), ".openclaw", "pancake-state.json");
+const RELAY_SECRET_FILE = join(homedir(), ".openclaw", "pancake-relay-secret");
 const LOCK_FILE = join(homedir(), ".openclaw", "pancake-tunnel.lock");
 
 /**
@@ -100,15 +102,26 @@ async function startNetworking(
   store: ReturnType<typeof createJsonStore>,
   config: ReturnType<typeof pluginConfigSchema.parse>,
 ) {
-  // 1. Get or create permanent plugin ID
-  const pluginId = await store.getOrCreatePluginId();
-  const relay = createRelayClient(pluginId);
+  // 1. Get or create the permanent relay identity
+  const identity = getOrCreateRelayIdentity(RELAY_SECRET_FILE);
+  const relay = createRelayClient(identity);
+  let replacedUrl = replacedUrlNotice((await store.loadState()).pluginId, relay.getWebhookUrl());
+
+  // The new URL works only once registered, so the reminder must not come earlier.
+  const register = async (tunnelUrl: string): Promise<boolean> => {
+    const registered = await relay.register(`${tunnelUrl}/pancake/webhook`);
+    if (registered && replacedUrl) {
+      logger.warn(replacedUrl);
+      replacedUrl = null;
+    }
+    return registered;
+  };
 
   // 2. Start tunnel (auto-reconnect + re-register on URL change)
   const tunnelManager = createTunnelManager(config.tunnel, {
     onUrlChange: async (newUrl) => {
       logger.info(`Tunnel URL changed — re-registering with relay: ${newUrl}`);
-      await relay.register(`${newUrl}/pancake/webhook`);
+      await register(newUrl);
     },
   });
   const tunnelUrl = await tunnelManager.start();
@@ -116,13 +129,12 @@ async function startNetworking(
   if (!tunnelUrl) {
     // Tunnel disabled — user manages their own public URL
     logger.info("Pancake plugin registered — webhook at /pancake/webhook");
-    logger.info(`Relay webhook URL: ${relay.getWebhookUrl()}`);
-    logger.info("Tunnel disabled — register your public URL with relay manually");
+    logger.info("Tunnel disabled — relay not registered; use your own public URL in Pancake Dashboard");
     return;
   }
 
   // 3. Register tunnel URL with relay
-  const registered = await relay.register(`${tunnelUrl}/pancake/webhook`);
+  const registered = await register(tunnelUrl);
 
   // 4. Output the permanent webhook URL
   const webhookUrl = relay.getWebhookUrl();

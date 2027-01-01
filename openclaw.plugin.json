@@ -3,6 +3,12 @@
   "name": "Pancake Webhook",
   "description": "接收 Pancake 支付事件，触发 OpenClaw Agent 自动通知与交付",
   "version": "0.3.0",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": ["pancake_query_events", "pancake_status", "pancake_retry_event"]
+  },
   "configSchema": {
     "type": "object",
     "properties": {

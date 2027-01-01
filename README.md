@@ -26,8 +26,11 @@ npx -p @waffo/pancake-plugin openclaw-setup
 mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
   && npm pack @waffo/pancake-plugin \
   && tar xzf *.tgz --strip-components=1 && rm *.tgz \
-  && npm install --omit=dev
+  && npm install --omit=dev \
+  && node node_modules/cloudflared/lib/cloudflared.js bin install latest
 ```
+
+最后一步下载 cloudflared。npm 12 起默认不运行依赖的安装脚本，需要手动执行。
 
 **编辑 `~/.openclaw/openclaw.json`：**
 ```json
@@ -41,14 +44,6 @@ mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
           "mode": "test",
           "agentId": "feishu-ou_xxxxxxxxxxxxxxxx"
         }
-      }
-    },
-    "installs": {
-      "pancake": {
-        "source": "local",
-        "spec": "@waffo/pancake-plugin",
-        "installPath": "~/.openclaw/extensions/pancake",
-        "version": "0.3.0"
       }
     }
   }
@@ -89,6 +84,16 @@ mkdir -p ~/.openclaw/extensions/pancake && cd ~/.openclaw/extensions/pancake \
 5. 保存
 
 配置一次，永不过期。插件重启后 URL 不会变。
+
+刚启动时，隧道域名可能要几分钟才生效，期间的通知会由 Pancake 自动重试。
+
+如果启动时隧道建立失败（例如网络未就绪），OpenClaw 插件会自动重试，成功后再输出 Webhook URL，无需重启。
+
+OpenClaw 插件会校验 Pancake 的签名，校验不通过的请求返回 401，不会触发通知。
+
+URL 由本机的 `~/.openclaw/pancake-relay-secret`（Hermes 为 `~/.hermes/pancake-relay-secret`）决定。换机器时请一并迁移，不要分享给他人；删除后会得到新的 URL。
+
+> **从 0.5.0 之前的版本升级**：重新运行 `openclaw-setup` 或 `hermes-setup`，会得到新的 Webhook URL，请到 Dashboard 把旧的 `relay.waffo.ai` 地址换成新的。已有的隧道等配置会保留。关闭了内置隧道或使用 `named` 隧道的安装不经过中继，继续用自己的公网地址即可。
 
 ## 通知效果
 
@@ -162,7 +167,7 @@ platforms:
   webhook:
     enabled: true
     extra:
-      host: "0.0.0.0"
+      host: "127.0.0.1"
       port: 8644
       secret: "INSECURE_NO_AUTH"
 ```
@@ -195,11 +200,11 @@ hermes gateway restart
 
 ```bash
 cloudflared tunnel --url http://localhost:8644
-# 拿到 tunnel URL 后注册到 Relay
-curl -X POST https://relay.waffo.ai/register \
-  -H "Content-Type: application/json" \
-  -d '{"pluginId":"<UUID>","targetUrl":"https://xxx.trycloudflare.com/webhooks/pancake"}'
+# 拿到 tunnel URL 后注册到 Relay，命令会输出永久 Webhook URL
+npx -p @waffo/pancake-plugin hermes-setup --register https://xxx.trycloudflare.com
 ```
+
+Relay 只接受 `https://<name>.trycloudflare.com` 这种一级地址；如果分到 `https://<name>.z1.trycloudflare.com` 这样的多级地址，请停掉 cloudflared 重新启动，换到一级地址后再注册。一键安装和 OpenClaw 插件会自动重新申请。
 
 </details>
 

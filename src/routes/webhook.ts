@@ -33,7 +33,7 @@ export function createWebhookHandler(
     logger.info(`Webhook headers: ${relevantHeaders.join(" | ")}`);
 
     const signatureHeader = req.headers["x-waffo-signature"] as string | undefined;
-    if (!verifyWebhookSignature(body, signatureHeader, payload.mode)) {
+    if (!verifyWebhookSignature(body, signatureHeader, payload?.mode)) {
       res.writeHead(401);
       res.end("Unauthorized");
       return;
